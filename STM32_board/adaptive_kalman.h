@@ -10,8 +10,9 @@ typedef struct {
     float R_base;      // Nhiễu đo lường danh định (lúc tĩnh)
     float R_adaptive;  // Nhiễu tự thích ứng theo gia tốc động
 
-    float angle;     
-    float bias;      
+    float angle;
+    float bias;
+    float rate;
     float P[2][2];   
 } AdaptiveKalman_t;
 
