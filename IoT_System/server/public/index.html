@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HCMUTE Motorcycle Blackbox — IoT Cloud & Crash Forensics</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Banner Cảnh Báo Khẩn Cấp Toàn Màn Hình -->
+  <div id="emergencyBanner" class="emergency-banner hidden">
+    <div class="emergency-content">
+      <span class="pulse-dot"></span>
+      <strong id="emergencyTitle">🚨 CẢNH BÁO TAI NẠN KHẨN CẤP!</strong>
+      <span id="emergencyDetail">Đang thu thập dữ liệu hộp đen...</span>
+    </div>
+    <button id="dismissEmergencyBtn" class="btn btn-sm btn-outline">Đã rõ</button>
+  </div>
+
+  <!-- Thanh Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">🏍️</div>
+      <div>
+        <h1>HỘP ĐEN XE MÁY THÔNG MINH — HCMUTE IoT CLOUD</h1>
+        <p class="subtitle">STM32F401 Adaptive Kalman 100Hz • ESP32-S3 Edge Gateway • W25Q128 Store-and-Forward</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="badge-group">
+        <span id="wsBadge" class="badge badge-neutral">WS: Đang nối...</span>
+        <span id="mqttBadge" class="badge badge-neutral">MQTT: --</span>
+        <span id="deviceOnlineBadge" class="badge badge-offline">XE: OFFLINE</span>
+        <span id="securityBadge" class="badge badge-unlocked">🔓 MỞ KHÓA</span>
+        <span id="flashQueueBadge" class="badge badge-info" title="Số bản ghi đang chờ đồng bộ trong W25Q128">💾 W25Q128: 0 chờ</span>
+      </div>
+
+      <div class="action-group">
+        <select id="deviceSelect" class="input-select" title="Chọn thiết bị xe máy">
+          <option value="HCMUTE-BB-01">HCMUTE-BB-01</option>
+        </select>
+        <button id="bleGatewayBtn" class="btn btn-accent" title="Dùng Điện thoại/Laptop nối Bluetooth trực tiếp với HOP_DEN_XE_MAY làm trạm trung chuyển lên Cloud">
+          📲 BLE Gateway
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="dashboard-container">
+    <!-- Dải KPI Thông Số Sống & Điểm Lái Xe An Toàn -->
+    <section class="kpi-grid">
+      <div class="card kpi-card">
+        <div class="kpi-label">TRẠNG THÁI XE (CRASH FSM)</div>
+        <div id="kpiState" class="kpi-value state-normal">BÌNH THƯỜNG</div>
+        <div id="kpiLastSeen" class="kpi-sub">Chưa nhận gói tin</div>
+      </div>
+
+      <div class="card kpi-card">
+        <div class="kpi-label">VẬN TỐC GPS & QUÃNG ĐƯỜNG</div>
+        <div class="kpi-value"><span id="kpiSpeed">0.0</span> <small>km/h</small></div>
+        <div class="kpi-sub">Đỉnh: <strong id="kpiMaxSpeed">0.0</strong> km/h • Lộ trình: <strong id="kpiDistance">0.00</strong> km • Vệ tinh: <strong id="kpiSat">0</strong></div>
+      </div>
+
+      <div class="card kpi-card">
+        <div class="kpi-label">HỢP LỰC QUÁN TÍNH (G-FORCE)</div>
+        <div class="kpi-value"><span id="kpiG">1.00</span> <small>G</small></div>
+        <div class="kpi-sub">Va chạm cực đại: <strong id="kpiPeakG">1.00</strong> G</div>
+      </div>
+
+      <div class="card kpi-card">
+        <div class="kpi-label">GÓC NGHIÊNG KALMAN (ROLL / PITCH)</div>
+        <div class="kpi-value"><span id="kpiRoll">0.0°</span> <small>/</small> <span id="kpiPitch">0.0°</span></div>
+        <div class="kpi-sub">Ôm cua tối đa: <strong id="kpiMaxLean">0.0°</strong></div>
+      </div>
+
+      <div class="card kpi-card score-card">
+        <div class="kpi-label">ĐIỂM AN TOÀN LÁI XE (DRIVING SCORE)</div>
+        <div class="score-row">
+          <div id="kpiScore" class="kpi-value score-high">100</div>
+          <div class="score-stats">
+            <span>Phanh gấp: <strong id="statBrake">0</strong></span>
+            <span>Cua gắt: <strong id="statCorner">0</strong></span>
+            <span>Tai nạn: <strong id="statCrash">0</strong></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Khu Vực Giám Sát Thời Gian Thực: Bản Đồ GPS + Mô Phỏng 3D Góc Xe + Đồ Thị Sống -->
+    <section class="main-grid">
+      <!-- Cột 1: Bản đồ GPS Hành Trình & Geofencing -->
+      <div class="card panel-map">
+        <div class="card-header">
+          <h2>🗺️ Bản Đồ Hành Trình GPS & Hàng Rào Chống Trộm (Geofence)</h2>
+          <div class="header-actions">
+            <span id="gpsCoordText" class="mono-tag">10.850700, 106.771900</span>
+            <button id="followMapBtn" class="btn btn-xs btn-active">Bám theo xe</button>
+          </div>
+        </div>
+        <div id="mapContainer" class="map-box"></div>
+      </div>
+
+      <!-- Cột 2: Mô Phỏng Góc Nghiêng 3D Xe Máy & Chân Trời Nhân Tạo -->
+      <div class="card panel-attitude">
+        <div class="card-header">
+          <h2>🧭 Mô Phỏng Góc Nghiêng Xe 3D</h2>
+          <span id="attitudeModeTag" class="badge badge-info">LIVE 100Hz→1Hz</span>
+        </div>
+        <div class="attitude-canvas-wrap">
+          <canvas id="attitudeCanvas" width="360" height="300"></canvas>
+        </div>
+        <div class="attitude-footer">
+          <div>Roll (Nghiêng): <strong id="attRollText">0.0°</strong></div>
+          <div>Pitch (Chúi/Ngửa): <strong id="attPitchText">0.0°</strong></div>
+          <div>Gia tốc: <strong id="attGText">1.00 G</strong></div>
+        </div>
+      </div>
+
+      <!-- Cột 3: Đồ Thị Sống IMU Kalman & Lực G -->
+      <div class="card panel-live-chart">
+        <div class="card-header">
+          <h2>📈 Đồ Thị Thời Gian Thực (Kalman Roll/Pitch & G-Force)</h2>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="liveTelemetryChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHỤC DỰNG HIỆN TRƯỜNG TAI NẠN 15 GIÂY (BLACKBOX CRASH REPLAY STUDIO) -->
+    <section class="card crash-studio">
+      <div class="card-header crash-header">
+        <div>
+          <h2>💥 Trình Phục Dựng Hiện Trường Tai Nạn 15 Giây (T-10s → T=0s → T+5s)</h2>
+          <p class="card-desc">Tái hiện chính xác từng giây vận tốc, lực va chạm G-Force, góc đổ xe và vị trí GPS từ bộ nhớ Flash W25Q128</p>
+        </div>
+        <div class="crash-controls-top">
+          <select id="crashSelect" class="input-select">
+            <option value="">-- Chưa có hồ sơ tai nạn nào --</option>
+          </select>
+          <button id="exportCrashCsvBtn" class="btn btn-sm btn-outline">⬇️ Xuất CSV Hồ Sơ</button>
+        </div>
+      </div>
+
+      <div id="crashEmptyState" class="empty-state">
+        Chưa ghi nhận vụ tai nạn nào. Bạn có thể bấm <strong>"🚨 Giả Lập SOS"</strong> ở bảng điều khiển bên dưới hoặc chạy bộ giả lập để xem phục dựng 15 giây hộp đen.
+      </div>
+
+      <div id="crashWorkspace" class="crash-workspace hidden">
+        <!-- Thanh Tua Timeline Player -->
+        <div class="replay-bar">
+          <button id="replayPlayBtn" class="btn btn-primary">▶ Phát Lại 15s</button>
+          <div class="replay-slider-wrap">
+            <span id="replayTimeTag" class="replay-time-badge">T = 0s (LÚC VA CHẠM)</span>
+            <input id="replaySlider" type="range" min="0" max="15" step="1" value="10" />
+            <div class="replay-ticks">
+              <span>-10s</span><span>-8s</span><span>-6s</span><span>-4s</span><span>-2s</span>
+              <strong class="tick-impact">0s (ĐÂM)</strong>
+              <span>+2s</span><span>+4s</span><span>+5s</span>
+            </div>
+          </div>
+          <div id="crashMetaSummary" class="crash-meta-pill"></div>
+        </div>
+
+        <div class="crash-content-grid">
+          <!-- Đồ Thị Phục Dựng 15s -->
+          <div class="crash-chart-box">
+            <canvas id="crashReplayChart"></canvas>
+          </div>
+
+          <!-- Bảng Dữ Liệu Pháp Y 16 Mốc Thời Gian -->
+          <div class="crash-table-box">
+            <table class="forensic-table">
+              <thead>
+                <tr>
+                  <th>Mốc</th>
+                  <th>Trạng thái</th>
+                  <th>Lực Đỉnh</th>
+                  <th>Roll / Pitch</th>
+                  <th>Tốc độ</th>
+                  <th>Tọa độ GPS</th>
+                </tr>
+              </thead>
+              <tbody id="crashTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BẢNG ĐIỀU KHIỂN TỪ XA 2 CHIỀU + CẤU HÌNH TELEGRAM SOS + NHẬT KÝ AN NINH -->
+    <section class="bottom-grid">
+      <!-- Điều Khiển Thiết Bị Từ Xa Qua MQTT / BLE -->
+      <div class="card">
+        <div class="card-header">
+          <h2>🎛️ Điều Khiển Hộp Đen Từ Xa (Cloud MQTT & BLE)</h2>
+        </div>
+
+        <div class="cmd-buttons-grid">
+          <button class="btn lock-btn" data-cmd="ARM">🔒 Khóa Chống Trộm (ARM)</button>
+          <button class="btn btn-unlock" data-cmd="DISARM">🔓 Mở Khóa Xe (DISARM)</button>
+          <button class="btn btn-outline" data-cmd="ZERO">🎯 Đặt Gốc Nghiêng 0°</button>
+          <button class="btn btn-outline" data-cmd="SYNC">🔄 Đồng Bộ W25Q128</button>
+          <button class="btn btn-danger" data-cmd="TEST">🚨 Giả Lập Tai Nạn SOS</button>
+          <button class="btn btn-outline" data-cmd="CLEAR">🗑️ Xóa Flash W25Q128</button>
+        </div>
+
+        <div class="form-group-stack">
+          <div class="inline-form">
+            <input id="phoneInput" type="text" class="input-text" placeholder="SĐT người thân (VD: 0342018857)" />
+            <button id="savePhoneBtn" class="btn btn-sm btn-primary">Lưu SĐT</button>
+          </div>
+
+          <div class="inline-form">
+            <input id="geofenceInput" type="number" class="input-text" placeholder="Bán kính Geofence (mét, VD: 50)" value="50" />
+            <button id="saveGeofenceBtn" class="btn btn-sm btn-primary">Đặt Geofence</button>
+          </div>
+
+          <div class="inline-form">
+            <input id="rawCmdInput" type="text" class="input-text" placeholder="Lệnh trực tiếp (WIFI:ssid,pass | MQTT:ip,1883 | INFO)" />
+            <button id="sendRawCmdBtn" class="btn btn-sm btn-accent">Gửi Lệnh</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Cấu Hình Telegram SOS Bot Đa Kênh -->
+      <div class="card">
+        <div class="card-header">
+          <h2>📨 Cấu Hình Telegram SOS Bot (Thay Thế / Song Song SMS 4G)</h2>
+          <span id="tgStatusBadge" class="badge badge-neutral">Chưa bật</span>
+        </div>
+        <p class="card-desc">
+          Khi xảy ra va chạm, ngã xe hoặc trộm dắt xe khỏi vùng Geofence, Server sẽ bắn cảnh báo kèm ghim vị trí Google Maps & bảng diễn biến 15 giây thẳng về Telegram.
+        </p>
+
+        <div class="form-group-stack">
+          <input id="tgTokenInput" type="password" class="input-text" placeholder="Telegram Bot Token (từ @BotFather)" />
+          <input id="tgChatIdInput" type="text" class="input-text" placeholder="Telegram Chat ID hoặc Group ID" />
+          <label class="checkbox-row">
+            <input id="tgEnableCheck" type="checkbox" checked />
+            <span>Kích hoạt tự động gửi báo động SOS & Chống trộm qua Telegram</span>
+          </label>
+          <div class="inline-form">
+            <button id="saveTgBtn" class="btn btn-primary">💾 Lưu Cấu Hình</button>
+            <button id="testTgBtn" class="btn btn-outline">📲 Lưu & Gửi Tin Nhắn Test</button>
+          </div>
+          <div id="tgFeedback" class="feedback-text"></div>
+        </div>
+
+        <div class="broker-box">
+          <div class="broker-title">📡 Thông tin kết nối cho ESP32-S3:</div>
+          <div id="brokerGuideText" class="mono-block">Đang tải thông tin MQTT Broker...</div>
+        </div>
+      </div>
+
+      <!-- Nhật Ký Cảnh Báo An Ninh & Đồng Bộ Store-and-Forward -->
+      <div class="card">
+        <div class="card-header">
+          <h2>🔔 Nhật Ký Sự Kiện, Chống Trộm & Đồng Bộ Flash</h2>
+          <button id="clearServerHistoryBtn" class="btn btn-xs btn-outline">Xóa Log Web</button>
+        </div>
+        <div id="alertFeed" class="alert-feed">
+          <div class="empty-state-sm">Chưa có sự kiện nào.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
